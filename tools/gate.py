@@ -44,11 +44,14 @@ OFFICE_PARTS = re.compile(
 ENDS = "w:p|a:p|p:text|si|c|comment|threadedComment|c:v|cx:v"
 
 
-def _xml_text(data):
+def _xml_text(data, ends=ENDS):
     data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
     data = re.sub(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*>', r"\1\n", data)
-    data = re.sub(rf"</(?:{ENDS})>", "\n", data)
+    data = re.sub(rf"</(?:{ends})>", "\n", data)
     return html.unescape(re.sub(r"<[^>]+>", "", data))
+
+
+CSS_PICTURE = re.compile(r"(background|image|content|mask)[^;{}]*url\(", re.I)
 
 
 class _Page(HTMLParser):
@@ -64,19 +67,23 @@ class _Page(HTMLParser):
     def handle_starttag(self, tag, attrs):
         self.shown.append("" if tag in self.INLINE else "\n")
         self.hidden += [v for _, v in attrs if v]
-        self.pictures |= tag == "img"
+        self.pictures |= tag in ("img", "picture", "image", "video", "canvas", "object", "embed", "iframe")
+        self.pictures |= any(k == "background" or CSS_PICTURE.search(v or "") for k, v in attrs)
 
     def handle_endtag(self, tag):
         self.shown.append("" if tag in self.INLINE else "\n")
 
     def handle_data(self, data):
-        self.shown.append(re.sub(r"\s+", " ", data))
+        self.pictures |= bool(CSS_PICTURE.search(data))
+        (self.hidden if self.cdata_elem else self.shown).append(re.sub(r"\s+", " ", data))
 
     def handle_comment(self, data):
         self.hidden.append(data)
 
     def text(self):
         lines = [l.strip() for l in "".join(self.shown).split("\n")]
+        if not any(lines):
+            raise ValueError("the file has no text")
         return "\n".join([l for l in lines if l] + self.hidden) + ("\n[PICTURES NOT READ]" if self.pictures else "")
 
 
@@ -98,8 +105,13 @@ def read_text(path):
         with zipfile.ZipFile(path) as z:
             names = sorted(n for n in z.namelist() if OFFICE_PARTS.fullmatch(n))
             pictures = any(re.match(r"(word|ppt|xl)/media/", n) for n in z.namelist())
-            return "\n".join([_xml_text(z.read(n).decode("utf-8", "replace")) for n in names]
-                             + ["[PICTURES NOT READ]"] * pictures)
+            body = "\n".join(_xml_text(z.read(n).decode("utf-8", "replace")) for n in names)
+            if not body.strip():
+                raise ValueError("the file has no text")
+            # Title, author, company and the like, which anyone who opens the file can look up.
+            about = [_xml_text(z.read(n).decode("utf-8", "replace"), r"[\w:]+")
+                     for n in z.namelist() if re.fullmatch(r"docProps/(core|app|custom)\.xml", n)]
+            return "\n".join([body] + about + ["[PICTURES NOT READ]"] * pictures)
     if kind == ".pdf":
         return _pdf_text(path)
     if kind in (".html", ".htm"):
@@ -111,16 +123,20 @@ def read_text(path):
 
 def date_findings(text):
     """A weekday written next to a full date must be the right weekday."""
-    pattern = re.compile(rf"\b({'|'.join(DAYS)}),?\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+({'|'.join(MONTHS)}),?\s+(\d{{4}})\b", re.I)
-    for m in pattern.finditer(text):
-        weekday, month = m[1].capitalize(), m[3].capitalize()
+    weekday, month, day = "|".join(DAYS), "|".join(MONTHS), r"(\d{1,2})(?:st|nd|rd|th)?"
+    day_first = re.compile(rf"\b({weekday}),?\s+(?:the\s+)?{day}\s+(?:of\s+)?({month}),?\s+(\d{{4}})\b", re.I)
+    month_first = re.compile(rf"\b({weekday}),?\s+({month})\s+{day},?\s+(\d{{4}})\b", re.I)
+    found = [(m, *m.groups()) for m in day_first.finditer(text)]
+    found += [(m, m[1], m[3], m[2], m[4]) for m in month_first.finditer(text)]
+    for m, name, number, month, year in found:
+        month = month.capitalize()
         try:
-            day = dt.date(int(m[4]), MONTHS.index(month) + 1, int(m[2]))
+            date = dt.date(int(year), MONTHS.index(month) + 1, int(number))
         except ValueError:
             yield m, "This date does not exist."
             continue
-        if DAYS[day.weekday()] != weekday:
-            yield m, f"{m[2]} {month} {m[4]} is a {DAYS[day.weekday()]}."
+        if DAYS[date.weekday()] != name.capitalize():
+            yield m, f"{int(number)} {month} {year} is a {DAYS[date.weekday()]}."
 
 
 def check(text, rules, audience):
@@ -161,7 +177,7 @@ def main():
         return 2
     try:
         text = read_text(a.file)
-        if not re.sub(r"\[PICTURES NOT READ[^\]]*\]", "", text).strip():
+        if not text.strip():
             raise ValueError("the file has no text")
         findings = check(text, private_store.rules(home, a.workspace), a.audience)
     except (OSError, ValueError, re.error, zipfile.BadZipFile) as e:

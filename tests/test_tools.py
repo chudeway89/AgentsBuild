@@ -48,6 +48,8 @@ def test_gate_catches_wrong_weekday_and_impossible_date():
     assert ids("Monday 31 February 2027") == ["weekday"]
     assert ids("monday 5 JANUARY 2027, MONDAY 5th January 2027") == ["weekday", "weekday"]
     assert ids("tuesday 5 january 2027") == []
+    assert ids("Monday, January 5, 2027") == ["weekday"]
+    assert ids("Tuesday, January 5th, 2027") == []
 
 
 def test_gate_reads_word_text_split_across_runs(tmp_path):
@@ -82,6 +84,26 @@ def test_gate_reads_comments_and_encoded_letters(tmp_path, name, part, body):
     with zipfile.ZipFile(tmp_path / name, "w") as z:
         z.writestr(part, "<x>" + body.format("Guided tour") + body.format("Scans are &#102;&#x72;ee") + "</x>")
     assert ids(gate.read_text(tmp_path / name)) == ["no-free"]
+
+
+def test_gate_reads_file_properties_but_does_not_count_them_as_text(tmp_path):
+    def write(words):
+        with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
+            z.writestr("word/document.xml", f"<w:p><w:t>{words}</w:t></w:p>")
+            z.writestr("docProps/core.xml", "<cp:x><dc:title>Guided tour</dc:title><dc:creator>Scans are free</dc:creator></cp:x>")
+        return tmp_path / "a.docx"
+
+    assert ids(gate.read_text(write("Fine."))) == ["no-free"]
+    with pytest.raises(ValueError):
+        gate.read_text(write(""))
+
+
+@pytest.mark.parametrize("extra", [
+    '<div style="background-image: url(a.png)"></div>', "<style>p { background: url(a.png) }</style>", "<video src='a.mp4'></video>",
+])
+def test_gate_warns_about_pictures_in_any_form(tmp_path, extra):
+    (tmp_path / "a.html").write_text("<p>Fine.</p>" + extra)
+    assert ids(gate.read_text(tmp_path / "a.html")) == ["pictures"]
 
 
 def test_gate_reads_web_pages_as_shown(tmp_path):
@@ -266,6 +288,25 @@ def test_guard_checks_what_goes_into_a_web_search(home):
     assert guard.before("WebSearch", {"query": "zebra habitat"}, ".") is None
     matcher = json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PreToolUse"][0]["matcher"]
     assert "WebSearch" in matcher and "WebFetch" in matcher
+
+
+def test_guard_checks_messages_and_names_before_a_push(repo):
+    push = {"command": "git push --tags"}
+    guard.git("tag", "-a", "v1", "-m", "Zebra Clinic")
+    assert guard.before("Bash", push, ".")[0] == "deny"
+    guard.git("tag", "-d", "v1")
+    assert guard.before("Bash", push, ".") is None
+    guard.git("commit", "-q", "--allow-empty", "-m", "Zebra Clinic")
+    assert guard.before("Bash", push, ".")[0] == "deny"
+
+
+@pytest.mark.parametrize("cmd,held", [
+    ("git clean -fd", True), ("git clean -n", False), ("git reset --hard HEAD~1", True), ("git reset a.txt", False),
+    ("git stash drop", True), ("git stash", False), ("git branch -D a", True), ("git checkout -- a.txt", True),
+    ("git checkout -b a", False), ("git restore a.txt", True), ("git restore --staged a.txt", False),
+])
+def test_guard_asks_before_git_discards_work(cmd, held):
+    assert bool(guard.before("Bash", {"command": cmd}, ".")) is held
 
 
 def test_guard_covers_powershell(home):

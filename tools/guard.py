@@ -37,6 +37,11 @@ OUTWARD_SHELL = re.compile(r"\bcurl\b.*\s(-[a-zA-Z]*[dFT]|--(data|form|json|uplo
 FORCED_PUSH = re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*\s(-[a-zA-Z]*[df]|--(delete|force|mirror|prune)|['\"]?[:+][\w/])")
 
 
+# Git commands that throw away work with no way back.
+DISCARD = re.compile(r"\bgit\b[^;&|\n]*\s(clean\b[^;&|\n]*\s(-[a-zA-Z]*f|--force)|reset\b[^;&|\n]*\s--hard|stash\s+(drop|clear)"
+                     r"|branch\b[^;&|\n]*\s-[a-zA-Z]*D|checkout\b[^;&|\n]*\s(--\s|-f\b|--force|\.(\s|$))|restore\s(?!--staged\b))")
+
+
 def is_outward(tool):
     if OWN.match(tool):
         return False
@@ -96,6 +101,9 @@ def unpublished(cmd):
         for entry in git(*source, "--numstat", "-z", *plain).split("\0"):
             if entry.strip().startswith("-\t-\t"):
                 opaque.add(entry.strip().split("\t", 2)[2])
+    added.append(git("log", "--format=%B", *refs, "--not", "--remotes"))
+    if len(refs) > 1:
+        added += [git("for-each-ref", "--format=%(refname:short)"), git("for-each-ref", "--format=%(contents)", "refs/tags")]
     for name in git("ls-files", "-o", "--exclude-standard", "-z").split("\0"):
         if name and (REPO / name).is_file():
             raw = (REPO / name).read_bytes()
@@ -135,6 +143,8 @@ def before(tool, data, cwd):
                 return "ask", "These files cannot be checked for private facts, and this repository is public: " + ", ".join(opaque[:10])
             if FORCED_PUSH.search(cmd):
                 return "ask", "This push deletes or overwrites something already published."
+        if DISCARD.search(cmd):
+            return "ask", "This throws away work that cannot be brought back."
         if OUTWARD_SHELL.search(cmd):
             return "ask", "This sends data out or deletes a folder."
         return None
