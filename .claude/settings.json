@@ -18,7 +18,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Write|Edit)$",
+        "matcher": "^(Write|Edit|NotebookEdit)$",
         "hooks": [
           { "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/tools/guard.py"], "timeout": 60 }
         ]

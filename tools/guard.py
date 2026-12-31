@@ -22,7 +22,8 @@ SECRET = next(r["pattern"] for r in gate.BUILT_IN if r["id"] == "secret")
 # Words in a connector tool's name that mean something leaves, commits or disappears.
 OUTWARD = {"send", "reply", "forward", "post", "publish", "share", "invite", "respond", "pay", "buy", "purchase",
            "invoice", "invoices", "delete", "trash", "remove", "cancel", "approve", "transfer", "deploy", "comment",
-           "payment", "deployment", "promote", "updater", "spam", "campaigns", "collaborators", "calls"}
+           "payment", "deployment", "promote", "updater", "spam", "campaigns", "collaborators", "calls",
+           "issue", "pull", "merge", "push", "fork", "release", "repository"}
 SAFE_START = {"get", "list", "read", "search", "find", "fetch", "query", "describe", "preview", "download"}
 # The user's own chat with the assistant and its memory are not the outside world.
 OWN = re.compile(r"^mcp__(hearthbot|memory|claude-code-remote)__")
@@ -50,8 +51,11 @@ def is_outward(tool):
     server = tool.split("__")[1].lower().split("_") if tool.count("__") >= 2 else []
     while words and words[0] in server + ["outlook", "sharepoint", "notion", "boards", "asset", "social", "media"]:
         words = words[1:]
-    if not words or words[0] in SAFE_START:
+    if not words or words[0] in SAFE_START or words[-1] == "read":
         return False
+    # Anything written to GitHub can be public at once.
+    if "github" in server:
+        return True
     if "draft" in words and not OUTWARD & {words[0]}:
         return False
     if {"event", "events"} & set(words):
@@ -175,7 +179,7 @@ def before(tool, data, cwd):
 
 def after(data, cwd):
     home = private_store.find()
-    path = (Path(cwd) / data.get("file_path", "")).resolve()
+    path = (Path(cwd) / (data.get("file_path") or data.get("notebook_path") or "")).resolve()
     if not home:
         return None
     try:

@@ -11,6 +11,7 @@ Rules come from the private store. Each rule is
 import argparse
 import datetime as dt
 import html
+import io
 import json
 import re
 import subprocess
@@ -28,10 +29,12 @@ MONTHS = "January February March April May June July August September October No
 BUILT_IN = [
     {"id": "missing-marker", "pattern": r"\[(MISSING|PLACEHOLDER|TBC|TODO)[^\]]*\]|lorem ipsum",
      "why": "An unfilled gap. Fine in a draft for the user, not in a final.", "level": "warn"},
-    {"id": "secret", "pattern": r"sk_live_\w{8,}|sk-ant-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY",
+    {"id": "secret", "pattern": r"sk_live_\w{8,}|sk-ant-[\w-]{8,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|sk-proj-[\w-]{20,}|[rs]k_test_\w{8,}|rk_live_\w{8,}|xox[abeoprs]-[\w-]{10,}|AIza[\w-]{35}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY",
      "why": "A secret key.", "level": "block"},
     {"id": "pictures", "pattern": r"\[PICTURES NOT READ[^\]]*\]",
      "why": "Words inside pictures were not checked. Look at them yourself.", "level": "warn"},
+    {"id": "embedded", "pattern": r"\[EMBEDDED FILE NOT READ\]",
+     "why": "A file is embedded in this one and could not be checked. Open it or take it out.", "level": "warn"},
     {"id": "ai-origin", "pattern": r"\bas an AI\b|\blanguage model\b|generated (by|with) (AI|Claude|ChatGPT)",
      "why": "Leftover text about how the document was made.", "level": "block"},
 ]
@@ -102,23 +105,39 @@ def _pdf_text(path):
     return run.stdout + (f"\n[PICTURES NOT READ: page {', '.join(map(str, pictured))}]" if pictured else "")
 
 
+def _office_text(source):
+    with zipfile.ZipFile(source) as z:
+        names = sorted(n for n in z.namelist() if OFFICE_PARTS.fullmatch(n))
+        pictures = any(re.match(r"(word|ppt|xl)/media/", n) for n in z.namelist())
+        body = "\n".join(_xml_text(z.read(n).decode("utf-8", "replace")) for n in names)
+        if not body.strip():
+            raise ValueError("the file has no text")
+        # Title, author, company and the like, which anyone who opens the file can look up.
+        about = [_xml_text(z.read(n).decode("utf-8", "replace"), r"[\w:]+")
+                 for n in z.namelist() if re.fullmatch(r"docProps/(core|app|custom)\.xml", n)]
+        # Wording set once for every slide, such as a footer.
+        about += [_xml_text(z.read(n).decode("utf-8", "replace"))
+                  for n in z.namelist() if re.fullmatch(r"ppt/(slideMasters|slideLayouts)/[^/]+\.xml", n)]
+        # A chart usually carries the whole spreadsheet it was drawn from.
+        unread = False
+        for n in z.namelist():
+            if re.match(r"(word|ppt|xl)/embeddings/.", n):
+                try:
+                    about.append(_office_text(io.BytesIO(z.read(n))))
+                except (ValueError, zipfile.BadZipFile):
+                    unread = True
+        about += ["[EMBEDDED FILE NOT READ]"] * unread
+        return "\n".join([body] + about + ["[PICTURES NOT READ]"] * pictures)
+
+
 def read_text(path):
     path = Path(path)
     kind = path.suffix.lower()
     if kind in (".docx", ".pptx", ".xlsx"):
-        with zipfile.ZipFile(path) as z:
-            names = sorted(n for n in z.namelist() if OFFICE_PARTS.fullmatch(n))
-            pictures = any(re.match(r"(word|ppt|xl)/media/", n) for n in z.namelist())
-            body = "\n".join(_xml_text(z.read(n).decode("utf-8", "replace")) for n in names)
-            if not body.strip():
-                raise ValueError("the file has no text")
-            # Title, author, company and the like, which anyone who opens the file can look up.
-            about = [_xml_text(z.read(n).decode("utf-8", "replace"), r"[\w:]+")
-                     for n in z.namelist() if re.fullmatch(r"docProps/(core|app|custom)\.xml", n)]
-            # Wording set once for every slide, such as a footer.
-            about += [_xml_text(z.read(n).decode("utf-8", "replace"))
-                      for n in z.namelist() if re.fullmatch(r"ppt/(slideMasters|slideLayouts)/[^/]+\.xml", n)]
-            return "\n".join([body] + about + ["[PICTURES NOT READ]"] * pictures)
+        return _office_text(path)
+    if kind == ".ipynb":
+        cells = json.loads(path.read_text(encoding="utf-8")).get("cells", [])
+        return "\n".join("".join(c.get("source", "")) + "\n" + json.dumps(c.get("outputs", []), ensure_ascii=False) for c in cells)
     if kind == ".pdf":
         return _pdf_text(path)
     if kind in (".html", ".htm"):

@@ -101,6 +101,35 @@ def test_gate_reads_file_properties_but_does_not_count_them_as_text(tmp_path):
         gate.read_text(write(""))
 
 
+@pytest.mark.parametrize("key", [
+    "github_pat_" + "a1B2" * 8, "ghp_" + "a1B2" * 8, "xoxb-" + "1234567890-ab", "AIza" + "a1B2c" * 7, "sk-proj-" + "a1B2" * 8,
+])
+def test_gate_knows_common_keys(key):
+    assert ids(f"Use {key} here") == ["secret"]
+
+
+def test_gate_reads_files_inside_files(tmp_path):
+    with zipfile.ZipFile(tmp_path / "in.xlsx", "w") as z:
+        z.writestr("xl/sharedStrings.xml", "<si><t>Scans are free</t></si>")
+
+    def deck(name, content):
+        with zipfile.ZipFile(tmp_path / "a.pptx", "w") as z:
+            z.writestr("ppt/slides/slide1.xml", "<a:p><a:t>Fine.</a:t></a:p>")
+            z.writestr("ppt/embeddings/" + name, content)
+        return ids(gate.read_text(tmp_path / "a.pptx"))
+
+    assert deck("sheet1.xlsx", (tmp_path / "in.xlsx").read_bytes()) == ["no-free"]
+    assert deck("oleObject1.bin", b"unknown") == ["embedded"]
+
+
+def test_guard_checks_notebooks_saved_as_outputs(home):
+    book = home / "outputs" / "clinic" / "a.ipynb"
+    book.parent.mkdir(parents=True)
+    book.write_text(json.dumps({"cells": [{"source": ["Scans are ", "free"]}]}))
+    assert "Avoid free" in guard.after({"notebook_path": str(book)}, "/")
+    assert "NotebookEdit" in json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PostToolUse"][0]["matcher"]
+
+
 def test_gate_reads_the_slide_master(tmp_path):
     with zipfile.ZipFile(tmp_path / "a.pptx", "w") as z:
         z.writestr("ppt/slides/slide1.xml", "<a:p><a:t>Fine.</a:t></a:p>")
@@ -174,7 +203,8 @@ def test_gate_never_says_clear_when_it_could_not_check(home, tmp_path, monkeypat
     "mcp__PayPal__create_invoice", "mcp__PayPal__send_invoice", "mcp__Vercel__buy_domain",
     "mcp__Apollo_io__apollo_emailer_campaigns_add_contact_ids", "mcp__PayPal__create_payment_link",
     "mcp__Netlify__netlify-deploy-services-updater", "mcp__Adobe__asset_invite_collaborators",
-    "mcp__Bitly__bitly_publish_site", "mcp__Notion__notion-delete-pages",
+    "mcp__github__create_issue", "mcp__github__create_pull_request", "mcp__github__create_or_update_file",
+    "mcp__Tracker__create_issue", "mcp__Bitly__bitly_publish_site", "mcp__Notion__notion-delete-pages",
 ])
 def test_guard_holds_outward_actions(tool):
     assert guard.before(tool, {}, ".")[0] == "ask"
@@ -185,6 +215,7 @@ def test_guard_holds_outward_actions(tool):
     "mcp__Google_Calendar__list_events", "mcp__Google_Drive__read_file_content",
     "mcp__Microsoft_365__outlook_email_search", "mcp__Microsoft_365__outlook_create_reply_draft",
     "mcp__hearthbot__post_message", "mcp__Ahrefs__social-media-posts",
+    "mcp__github__pull_request_read", "mcp__github__list_issues", "mcp__Ahrefs__site-audit-issues",
 ])
 def test_guard_lets_reading_and_drafting_through(tool):
     assert guard.before(tool, {}, ".") is None
