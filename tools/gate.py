@@ -10,6 +10,7 @@ Rules come from the private store. Each rule is
 """
 import argparse
 import datetime as dt
+import html
 import json
 import re
 import subprocess
@@ -36,10 +37,7 @@ BUILT_IN = [
 def _xml_text(data, para):
     data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
     data = re.sub(rf"</(?:{para})>", "\n", data)
-    text = re.sub(r"<[^>]+>", "", data)
-    for a, b in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&")):
-        text = text.replace(a, b)
-    return text
+    return html.unescape(re.sub(r"<[^>]+>", "", data))
 
 
 def read_text(path):
@@ -47,9 +45,10 @@ def read_text(path):
     kind = path.suffix.lower()
     if kind in (".docx", ".pptx", ".xlsx"):
         wanted = {
-            ".docx": (r"word/(document|header\d*|footer\d*|footnotes|comments)\.xml", "w:p"),
-            ".pptx": (r"ppt/(slides|notesSlides)/[^/]+\.xml", "a:p"),
-            ".xlsx": (r"xl/(sharedStrings|worksheets/[^/]+)\.xml", "si|c"),
+            ".docx": (r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml", "w:p"),
+            ".pptx": (r"ppt/(slides|notesSlides|comments)/[^/]+\.xml", "a:p|p:text"),
+            ".xlsx": (r"xl/(sharedStrings|comments[^/]*|(worksheets|comments|threadedComments|drawings)/[^/]+)\.xml",
+                      "si|c|comment|threadedComment|a:p"),
         }[kind]
         with zipfile.ZipFile(path) as z:
             names = sorted(n for n in z.namelist() if re.fullmatch(wanted[0], n))
@@ -66,15 +65,16 @@ def read_text(path):
 
 def date_findings(text):
     """A weekday written next to a full date must be the right weekday."""
-    pattern = re.compile(rf"\b({'|'.join(DAYS)}),?\s+(\d{{1,2}})\s+({'|'.join(MONTHS)})\s+(\d{{4}})\b")
+    pattern = re.compile(rf"\b({'|'.join(DAYS)}),?\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+({'|'.join(MONTHS)}),?\s+(\d{{4}})\b", re.I)
     for m in pattern.finditer(text):
+        weekday, month = m[1].capitalize(), m[3].capitalize()
         try:
-            day = dt.date(int(m[4]), MONTHS.index(m[3]) + 1, int(m[2]))
+            day = dt.date(int(m[4]), MONTHS.index(month) + 1, int(m[2]))
         except ValueError:
             yield m, "This date does not exist."
             continue
-        if DAYS[day.weekday()] != m[1]:
-            yield m, f"{m[2]} {m[3]} {m[4]} is a {DAYS[day.weekday()]}."
+        if DAYS[day.weekday()] != weekday:
+            yield m, f"{m[2]} {month} {m[4]} is a {DAYS[day.weekday()]}."
 
 
 def check(text, rules, audience):

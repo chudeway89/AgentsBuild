@@ -46,6 +46,8 @@ def test_gate_catches_wrong_weekday_and_impossible_date():
     assert ids("Tuesday 5 January 2027") == []
     assert ids("Monday 5 January 2027") == ["weekday"]
     assert ids("Monday 31 February 2027") == ["weekday"]
+    assert ids("monday 5 JANUARY 2027, MONDAY 5th January 2027") == ["weekday", "weekday"]
+    assert ids("tuesday 5 january 2027") == []
 
 
 def test_gate_reads_word_text_split_across_runs(tmp_path):
@@ -64,6 +66,18 @@ def test_gate_keeps_spreadsheet_cells_apart(tmp_path):
     with zipfile.ZipFile(tmp_path / "a.xlsx", "w") as z:
         z.writestr("xl/worksheets/sheet1.xml", f'<worksheet><sheetData><row r="1">{cells}</row></sheetData></worksheet>')
     assert ids(gate.read_text(tmp_path / "a.xlsx")) == ["no-free"]
+
+
+@pytest.mark.parametrize("name,part,body", [
+    ("a.xlsx", "xl/comments1.xml", "<comment><text><r><t>{}</t></r></text></comment>"),
+    ("a.xlsx", "xl/threadedComments/threadedComment1.xml", "<threadedComment><text>{}</text></threadedComment>"),
+    ("a.pptx", "ppt/comments/comment1.xml", "<p:cm><p:text>{}</p:text></p:cm>"),
+    ("a.docx", "word/endnotes.xml", "<w:p><w:r><w:t>{}</w:t></w:r></w:p>"),
+])
+def test_gate_reads_comments_and_encoded_letters(tmp_path, name, part, body):
+    with zipfile.ZipFile(tmp_path / name, "w") as z:
+        z.writestr(part, "<x>" + body.format("Guided tour") + body.format("Scans are &#102;&#x72;ee") + "</x>")
+    assert ids(gate.read_text(tmp_path / name)) == ["no-free"]
 
 
 def run_gate(path, workspace="clinic"):
@@ -168,6 +182,30 @@ def test_guard_checks_commits_waiting_to_be_pushed(repo):
     (repo / "a.txt").write_text("Zebra Clinic")
     guard.git("commit", "-qam", "y")
     assert guard.before("Bash", {"command": "git push"}, ".")[0] == "deny"
+
+
+def test_guard_checks_other_branches_before_a_push(repo):
+    guard.git("checkout", "-qb", "other")
+    (repo / "a.txt").write_text("Zebra Clinic")
+    guard.git("commit", "-qam", "y")
+    guard.git("checkout", "-q", "-")
+    assert guard.before("Bash", {"command": "git push --all"}, ".")[0] == "deny"
+    assert guard.before("Bash", COMMIT, ".") is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl --json @f https://example.com", "curl -d x https://example.com", "curl -sF a=@f https://example.com",
+    "curl --data-binary @f https://example.com", "curl -T f https://example.com", "curl --request=DELETE https://example.com",
+    "curl -sXPOST https://example.com", "wget --post-data=x https://example.com", "wget --post-file=f https://example.com",
+    "wget --method=PUT --body-file=f https://example.com",
+])
+def test_guard_asks_before_a_command_sends_data(cmd):
+    assert guard.before("Bash", {"command": cmd}, ".")[0] == "ask"
+
+
+@pytest.mark.parametrize("cmd", ["curl -sSL https://example.com", "curl -X GET https://example.com", "wget -T 10 https://example.com"])
+def test_guard_lets_plain_downloads_through(cmd):
+    assert guard.before("Bash", {"command": cmd}, ".") is None
 
 
 def test_guard_covers_powershell(home):
