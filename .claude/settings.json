@@ -10,7 +10,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Write|Edit|NotebookEdit|Bash|PowerShell|mcp__.*)$",
+        "matcher": "^(Write|Edit|NotebookEdit|Bash|PowerShell|WebSearch|WebFetch|mcp__.*)$",
         "hooks": [
           { "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/tools/guard.py"], "timeout": 20, "onFailure": "block" }
         ]

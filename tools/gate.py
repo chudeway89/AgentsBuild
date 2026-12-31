@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,6 +30,8 @@ BUILT_IN = [
      "why": "An unfilled gap. Fine in a draft for the user, not in a final.", "level": "warn"},
     {"id": "secret", "pattern": r"sk_live_\w{8,}|sk-ant-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY",
      "why": "A secret key.", "level": "block"},
+    {"id": "pictures", "pattern": r"\[PICTURES NOT READ[^\]]*\]",
+     "why": "Words inside pictures were not checked. Look at them yourself.", "level": "warn"},
     {"id": "ai-origin", "pattern": r"\bas an AI\b|\blanguage model\b|generated (by|with) (AI|Claude|ChatGPT)",
      "why": "Leftover text about how the document was made.", "level": "block"},
 ]
@@ -48,19 +51,60 @@ def _xml_text(data):
     return html.unescape(re.sub(r"<[^>]+>", "", data))
 
 
+class _Page(HTMLParser):
+    """The words of a web page as a reader sees them, then what sits in attributes, scripts and comments."""
+    INLINE = set("a abbr b bdi bdo cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup time u var wbr".split())
+
+    def __init__(self, markup):
+        super().__init__()
+        self.shown, self.hidden, self.pictures = [], [], False
+        self.feed(markup)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.shown.append("" if tag in self.INLINE else "\n")
+        self.hidden += [v for _, v in attrs if v]
+        self.pictures |= tag == "img"
+
+    def handle_endtag(self, tag):
+        self.shown.append("" if tag in self.INLINE else "\n")
+
+    def handle_data(self, data):
+        self.shown.append(re.sub(r"\s+", " ", data))
+
+    def handle_comment(self, data):
+        self.hidden.append(data)
+
+    def text(self):
+        lines = [l.strip() for l in "".join(self.shown).split("\n")]
+        return "\n".join([l for l in lines if l] + self.hidden) + ("\n[PICTURES NOT READ]" if self.pictures else "")
+
+
+def _pdf_text(path):
+    run = subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True)
+    pages = run.stdout.split("\f")[:-1]
+    unread = [str(n) for n, page in enumerate(pages, 1) if not page.strip()]
+    if run.returncode or not pages or unread:
+        raise ValueError("no text could be read from " + (f"page {', '.join(unread)} of this PDF" if unread else "this PDF"))
+    listed = subprocess.run(["pdfimages", "-list", str(path)], capture_output=True, text=True).stdout.splitlines()[2:]
+    pictured = sorted({int(l.split()[0]) for l in listed})
+    return run.stdout + (f"\n[PICTURES NOT READ: page {', '.join(map(str, pictured))}]" if pictured else "")
+
+
 def read_text(path):
     path = Path(path)
     kind = path.suffix.lower()
     if kind in (".docx", ".pptx", ".xlsx"):
         with zipfile.ZipFile(path) as z:
             names = sorted(n for n in z.namelist() if OFFICE_PARTS.fullmatch(n))
-            return "\n".join(_xml_text(z.read(n).decode("utf-8", "replace")) for n in names)
+            pictures = any(re.match(r"(word|ppt|xl)/media/", n) for n in z.namelist())
+            return "\n".join([_xml_text(z.read(n).decode("utf-8", "replace")) for n in names]
+                             + ["[PICTURES NOT READ]"] * pictures)
     if kind == ".pdf":
-        run = subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True)
-        if run.returncode or not run.stdout.strip():
-            raise ValueError("no text could be read from this PDF")
-        return run.stdout
-    if kind in (".md", ".txt", ".html", ".csv", ".json", ""):
+        return _pdf_text(path)
+    if kind in (".html", ".htm"):
+        return _Page(path.read_text(encoding="utf-8")).text()
+    if kind in (".md", ".txt", ".csv", ".json", ""):
         return path.read_text(encoding="utf-8")
     raise ValueError(f"cannot read {kind} files")
 
@@ -117,7 +161,7 @@ def main():
         return 2
     try:
         text = read_text(a.file)
-        if not text.strip():
+        if not re.sub(r"\[PICTURES NOT READ[^\]]*\]", "", text).strip():
             raise ValueError("the file has no text")
         findings = check(text, private_store.rules(home, a.workspace), a.audience)
     except (OSError, ValueError, re.error, zipfile.BadZipFile) as e:

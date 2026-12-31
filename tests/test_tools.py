@@ -84,6 +84,37 @@ def test_gate_reads_comments_and_encoded_letters(tmp_path, name, part, body):
     assert ids(gate.read_text(tmp_path / name)) == ["no-free"]
 
 
+def test_gate_reads_web_pages_as_shown(tmp_path):
+    page = tmp_path / "a.html"
+    key = "<span>sk_live_</span><b>abcdefgh</b>"
+    page.write_text(f"<p>Guided tour</p><p>Scans are fr<i>ee</i></p><p>{key}</p>")
+    assert sorted(ids(gate.read_text(page))) == ["no-free", "secret"]
+    page.write_text('<p>Fine.</p><img alt="Scans are free" src="a.png"><script>k = "sk_live_abcdefgh"</script>')
+    assert sorted(ids(gate.read_text(page))) == ["no-free", "pictures", "secret"]
+
+
+def test_gate_does_not_clear_pdf_pages_it_cannot_read(tmp_path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    image = pytest.importorskip("PIL.Image").new("RGB", (40, 40), "red")
+    image.save(tmp_path / "i.png")
+
+    def pdf(*pages):
+        c = canvas.Canvas(str(tmp_path / "a.pdf"))
+        for words, picture in pages:
+            if words:
+                c.drawString(72, 700, words)
+            if picture:
+                c.drawImage(str(tmp_path / "i.png"), 72, 400)
+            c.showPage()
+        c.save()
+        return tmp_path / "a.pdf"
+
+    assert ids(gate.read_text(pdf(("Fine.", False), ("Fine.", False)))) == []
+    assert ids(gate.read_text(pdf(("Fine.", False), ("Fine.", True)))) == ["pictures"]
+    with pytest.raises(ValueError, match="page 2"):
+        gate.read_text(pdf(("Fine.", False), ("", True)))
+
+
 def run_gate(path, workspace="clinic"):
     return subprocess.run([sys.executable, ROOT / "tools/gate.py", path, "--workspace", workspace], capture_output=True, text=True)
 
@@ -95,6 +126,9 @@ def test_gate_never_says_clear_when_it_could_not_check(home, tmp_path, monkeypat
     assert run_gate(f, "unknown").returncode == 2
     f.write_text("  ")
     assert run_gate(f).returncode == 2
+    only_picture = tmp_path / "x.html"
+    only_picture.write_text("<img>")
+    assert run_gate(only_picture).returncode == 2
     monkeypatch.setenv("CHIEF_STORE", str(tmp_path / "nowhere"))
     assert run_gate(f).returncode == 2
 
@@ -224,6 +258,14 @@ def test_guard_asks_before_deleting_or_overwriting(repo, cmd):
 @pytest.mark.parametrize("cmd", ["rm x.txt", "docker run --rm -it r", "git push -u origin a", "git push origin a:b", "git commit -m 'fix: a'"])
 def test_guard_does_not_ask_about_ordinary_commands(repo, cmd):
     assert guard.before("Bash", {"command": cmd}, ".") is None
+
+
+def test_guard_checks_what_goes_into_a_web_search(home):
+    assert guard.before("WebSearch", {"query": "opening hours zebra clinic"}, ".")[0] == "ask"
+    assert guard.before("WebFetch", {"url": "https://example.com/?k=sk_live_" + "a1b2c3d4e5"}, ".")[0] == "deny"
+    assert guard.before("WebSearch", {"query": "zebra habitat"}, ".") is None
+    matcher = json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PreToolUse"][0]["matcher"]
+    assert "WebSearch" in matcher and "WebFetch" in matcher
 
 
 def test_guard_covers_powershell(home):

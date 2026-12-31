@@ -61,13 +61,15 @@ def private_terms():
     return [t.strip() for t in path.read_text(encoding="utf-8").splitlines() if t.strip() and not t.startswith("#")]
 
 
+def private_term_in(text):
+    return next((t for t in private_terms() or [] if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text, re.I)), None)
+
+
 def leak(text):
     if re.search(SECRET, text):
         return "It contains what looks like a secret key."
-    for term in private_terms() or []:
-        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.I):
-            return f"It contains a private term ({term!r}), and this repository is public. Put it in the private store."
-    return None
+    term = private_term_in(text)
+    return term and f"It contains a private term ({term!r}), and this repository is public. Put it in the private store."
 
 
 def inside_repo(path):
@@ -111,6 +113,13 @@ def before(tool, data, cwd):
         if is_outward(tool):
             return "ask", "This leaves the workspace, commits someone, or deletes something. It needs a yes for this exact item."
         return None
+    if tool in ("WebSearch", "WebFetch"):
+        asked = json.dumps(data, ensure_ascii=False)
+        if re.search(SECRET, asked):
+            return "deny", "The request contains what looks like a secret key."
+        term = private_term_in(asked)
+        # Looking up the user's own public pages can be the task, so this asks rather than refuses.
+        return ("ask", f"This would send a private term ({term!r}) to a website.") if term else None
     if tool in ("Bash", "PowerShell"):
         cmd = data.get("command", "")
         if re.search(SECRET, cmd):
