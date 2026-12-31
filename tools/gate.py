@@ -115,6 +115,9 @@ def read_text(path):
             # Title, author, company and the like, which anyone who opens the file can look up.
             about = [_xml_text(z.read(n).decode("utf-8", "replace"), r"[\w:]+")
                      for n in z.namelist() if re.fullmatch(r"docProps/(core|app|custom)\.xml", n)]
+            # Wording set once for every slide, such as a footer.
+            about += [_xml_text(z.read(n).decode("utf-8", "replace"))
+                      for n in z.namelist() if re.fullmatch(r"ppt/(slideMasters|slideLayouts)/[^/]+\.xml", n)]
             return "\n".join([body] + about + ["[PICTURES NOT READ]"] * pictures)
     if kind == ".pdf":
         return _pdf_text(path)

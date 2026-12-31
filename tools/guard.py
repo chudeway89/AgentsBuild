@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -64,6 +65,9 @@ def private_terms():
     if not path or not path.is_file():
         return None
     return [t.strip() for t in path.read_text(encoding="utf-8").splitlines() if t.strip() and not t.startswith("#")]
+
+
+NO_LIST = "The list of private terms was not found, so this could not be checked for private facts."
 
 
 def private_term_in(text):
@@ -131,6 +135,8 @@ def before(tool, data, cwd):
         asked = json.dumps(data, ensure_ascii=False)
         if re.search(SECRET, asked):
             return "deny", "The request contains what looks like a secret key."
+        if private_terms() is None:
+            return "ask", NO_LIST
         term = private_term_in(asked)
         # Looking up the user's own public pages can be the task, so this asks rather than refuses.
         return ("ask", f"This would send a private term ({term!r}) to a website.") if term else None
@@ -140,7 +146,7 @@ def before(tool, data, cwd):
             return "deny", "The command contains what looks like a secret key."
         if re.search(r"\bgit\b[^;&|\n]*\b(commit|push)\b", cmd):
             if private_terms() is None:
-                return "ask", "The list of private terms was not found, so this commit to a public repository could not be checked."
+                return "ask", NO_LIST
             added, opaque = unpublished(cmd)
             why = leak(added + "\n" + cmd)
             if why:
@@ -161,7 +167,9 @@ def before(tool, data, cwd):
     full = Path(cwd) / path
     if path and inside_repo(full):
         why = leak(text)
-        return ("deny", why) if why else None
+        if why:
+            return "deny", why
+        return ("ask", NO_LIST) if private_terms() is None else None
     return None
 
 
@@ -172,11 +180,14 @@ def after(data, cwd):
         return None
     try:
         workspace = path.relative_to(home.resolve() / "outputs").parts[0]
-        if workspace not in private_store.workspaces(home):
-            return f"Not checked: {workspace!r} is not a workspace, so its rules are unknown. Save the file under a listed one."
-        findings = gate.check(gate.read_text(path), private_store.rules(home, workspace), "public")
-    except (ValueError, OSError, IndexError):
+    except (ValueError, IndexError):
         return None
+    if workspace not in private_store.workspaces(home):
+        return f"Not checked: {workspace!r} is not a workspace, so its rules are unknown. Save the file under a listed one."
+    try:
+        findings = gate.check(gate.read_text(path), private_store.rules(home, workspace), "public")
+    except (ValueError, OSError, re.error, zipfile.BadZipFile) as e:
+        return f"Not checked: {e}"
     if not findings:
         return None
     lines = [f"line {f['line']}: \"{f['found']}\" {f['why']}" for f in findings[:12]]

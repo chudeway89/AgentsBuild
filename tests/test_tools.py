@@ -101,6 +101,13 @@ def test_gate_reads_file_properties_but_does_not_count_them_as_text(tmp_path):
         gate.read_text(write(""))
 
 
+def test_gate_reads_the_slide_master(tmp_path):
+    with zipfile.ZipFile(tmp_path / "a.pptx", "w") as z:
+        z.writestr("ppt/slides/slide1.xml", "<a:p><a:t>Fine.</a:t></a:p>")
+        z.writestr("ppt/slideMasters/slideMaster1.xml", "<a:p><a:t>Scans are free</a:t></a:p>")
+    assert ids(gate.read_text(tmp_path / "a.pptx")) == ["no-free"]
+
+
 @pytest.mark.parametrize("extra", [
     '<div style="background-image: url(a.png)"></div>', "<style>p { background: url(a.png) }</style>", "<video src='a.mp4'></video>",
     '<link rel="stylesheet" href="a.css">',
@@ -372,6 +379,17 @@ def test_guard_reports_what_it_left_out_or_could_not_check(home):
     typo = home / "outputs" / "clinc" / "post.md"
     typo.write_text("Fine.")
     assert "Not checked" in guard.after({"file_path": str(typo)}, "/")
+    for name in ("a.docx", "a.key"):
+        (home / "outputs" / "clinic" / name).write_text("broken")
+        assert "Not checked" in guard.after({"file_path": str(home / "outputs" / "clinic" / name)}, "/")
+    assert guard.after({"file_path": str(home / "n.md")}, "/") is None
+
+
+def test_guard_asks_when_the_private_list_is_missing(home):
+    (home / "never_in_public_repo.txt").unlink()
+    assert guard.before("WebSearch", {"query": "x"}, ".")[0] == "ask"
+    assert guard.before("Write", {"file_path": str(ROOT / "n.md"), "content": "x"}, ".")[0] == "ask"
+    assert guard.before("Write", {"file_path": str(home / "n.md"), "content": "x"}, ".") is None
 
 
 def test_guard_allows_a_store_kept_inside_the_repo_folder(home, monkeypatch):
