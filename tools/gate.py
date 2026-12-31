@@ -34,9 +34,17 @@ BUILT_IN = [
 ]
 
 
-def _xml_text(data, para):
+# Every part of a Word, PowerPoint or Excel file that a reader can see, and the tags that end a piece of text in them.
+OFFICE_PARTS = re.compile(
+    r"(word|ppt|xl)/(document|header\d*|footer\d*|footnotes|endnotes|comments[^/]*|sharedStrings|workbook"
+    r"|(slides|notesSlides|comments|threadedComments|worksheets|drawings|charts)/[^/]+|diagrams/data[^/]*)\.xml")
+ENDS = "w:p|a:p|p:text|si|c|comment|threadedComment|c:v|cx:v"
+
+
+def _xml_text(data):
     data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
-    data = re.sub(rf"</(?:{para})>", "\n", data)
+    data = re.sub(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*>', r"\1\n", data)
+    data = re.sub(rf"</(?:{ENDS})>", "\n", data)
     return html.unescape(re.sub(r"<[^>]+>", "", data))
 
 
@@ -44,15 +52,9 @@ def read_text(path):
     path = Path(path)
     kind = path.suffix.lower()
     if kind in (".docx", ".pptx", ".xlsx"):
-        wanted = {
-            ".docx": (r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml", "w:p"),
-            ".pptx": (r"ppt/(slides|notesSlides|comments)/[^/]+\.xml", "a:p|p:text"),
-            ".xlsx": (r"xl/(sharedStrings|comments[^/]*|(worksheets|comments|threadedComments|drawings)/[^/]+)\.xml",
-                      "si|c|comment|threadedComment|a:p"),
-        }[kind]
         with zipfile.ZipFile(path) as z:
-            names = sorted(n for n in z.namelist() if re.fullmatch(wanted[0], n))
-            return "\n".join(_xml_text(z.read(n).decode("utf-8", "replace"), wanted[1]) for n in names)
+            names = sorted(n for n in z.namelist() if OFFICE_PARTS.fullmatch(n))
+            return "\n".join(_xml_text(z.read(n).decode("utf-8", "replace")) for n in names)
     if kind == ".pdf":
         run = subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True)
         if run.returncode or not run.stdout.strip():

@@ -6,7 +6,7 @@
     board.py today [--date YYYY-MM-DD]         overdue, due in 7 days, ready now, waiting
     board.py add "title" --workspace W [--due D] [--waiting "who: what"] [--source S]
     board.py set ID [--due D] [--waiting "..."|--clear-waiting] [--status open|dropped]
-    board.py done ID [--file PATH]
+    board.py done ID --file PATH | --note "what happened, when there is no file"
 """
 import argparse
 import datetime as dt
@@ -32,7 +32,7 @@ def line(t):
     if t.get("waiting"):
         parts.append(f"WAITING ON {t['waiting']}")
     if t["status"] != "open":
-        parts.append(t["status"].upper() + (f": {t['file']}" if t.get("file") else ""))
+        parts.append(t["status"].upper() + (f": {t.get('file') or t.get('note')}" if t.get("file") or t.get("note") else ""))
     return " ".join(parts)
 
 
@@ -62,7 +62,7 @@ def main(argv=None):
     c = sub.add_parser("set"); c.add_argument("id", type=int); c.add_argument("--due", type=dt.date.fromisoformat)
     c.add_argument("--waiting"); c.add_argument("--clear-waiting", action="store_true")
     c.add_argument("--status", choices=["open", "dropped"])
-    c = sub.add_parser("done"); c.add_argument("id", type=int); c.add_argument("--file")
+    c = sub.add_parser("done"); c.add_argument("id", type=int); c.add_argument("--file"); c.add_argument("--note")
     a = p.parse_args(argv)
 
     home = private_store.find()
@@ -100,7 +100,14 @@ def main(argv=None):
             print(f"No task #{a.id}.")
             return 2
         if a.cmd == "done":
-            t.update(status="done", file=a.file, finished=now, waiting=None)
+            if not a.file and not (a.note or "").strip():
+                print("Not marked done. Give --file PATH, or --note saying what happened if there is no file.")
+                return 2
+            # A path may be given from here or from the store.
+            if a.file and not any(p.is_file() and p.stat().st_size for p in (Path(a.file), home / a.file)):
+                print(f"Not marked done. There is no finished file at {a.file}.")
+                return 2
+            t.update(status="done", file=a.file, note=a.note, finished=now, waiting=None)
         else:
             if a.due: t["due"] = a.due.isoformat()
             if a.waiting: t["waiting"] = a.waiting

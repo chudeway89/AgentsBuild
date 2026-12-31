@@ -72,6 +72,10 @@ def test_gate_keeps_spreadsheet_cells_apart(tmp_path):
     ("a.xlsx", "xl/comments1.xml", "<comment><text><r><t>{}</t></r></text></comment>"),
     ("a.xlsx", "xl/threadedComments/threadedComment1.xml", "<threadedComment><text>{}</text></threadedComment>"),
     ("a.pptx", "ppt/comments/comment1.xml", "<p:cm><p:text>{}</p:text></p:cm>"),
+    ("a.pptx", "ppt/charts/chart1.xml", "<a:p><a:r><a:t>{}</a:t></a:r></a:p>"),
+    ("a.xlsx", "xl/charts/chart1.xml", "<c:pt><c:v>{}</c:v></c:pt>"),
+    ("a.pptx", "ppt/diagrams/data1.xml", "<a:p><a:r><a:t>{}</a:t></a:r></a:p>"),
+    ("a.xlsx", "xl/workbook.xml", '<sheet name="{}" sheetId="1"/>'),
     ("a.docx", "word/endnotes.xml", "<w:p><w:r><w:t>{}</w:t></w:r></w:p>"),
 ])
 def test_gate_reads_comments_and_encoded_letters(tmp_path, name, part, body):
@@ -208,6 +212,20 @@ def test_guard_lets_plain_downloads_through(cmd):
     assert guard.before("Bash", {"command": cmd}, ".") is None
 
 
+@pytest.mark.parametrize("cmd", [
+    "rm -rf x", "rm -fr x", "rm -f -r x", "rm --recursive x", "rm -R x", "find . -name x -delete", "git commit -m x && rm -rf y",
+    "git push --delete origin a", "git push origin -d a", "git push origin :a", "git push -uf origin a", "git push origin +a",
+    "git push --force-with-lease", "git push --mirror",
+])
+def test_guard_asks_before_deleting_or_overwriting(repo, cmd):
+    assert guard.before("Bash", {"command": cmd}, ".")[0] == "ask"
+
+
+@pytest.mark.parametrize("cmd", ["rm x.txt", "docker run --rm -it r", "git push -u origin a", "git push origin a:b", "git commit -m 'fix: a'"])
+def test_guard_does_not_ask_about_ordinary_commands(repo, cmd):
+    assert guard.before("Bash", {"command": cmd}, ".") is None
+
+
 def test_guard_covers_powershell(home):
     assert guard.before("PowerShell", {"command": "git commit -m 'Zebra Clinic'"}, ".")[0] == "deny"
     for cmd in ("Invoke-RestMethod https://example.com -Method Post", "Remove-Item x -Recurse -Force"):
@@ -247,7 +265,13 @@ def test_board_life_of_a_task(home, capsys):
     board.main(["today", "--date", "2027-01-04"])
     shown = capsys.readouterr().out
     assert shown.index("OVERDUE") < shown.index("Late thing") < shown.index("WAITING ON SOMEONE") < shown.index("Blocked thing")
-    board.main(["done", "1", "--file", "x.docx"])
+    assert board.main(["done", "1"]) == 2
+    assert board.main(["done", "1", "--file", "x.docx"]) == 2
+    board.main(["list"])
+    assert "Late thing" in capsys.readouterr().out
+    (home / "x.docx").write_text("Finished.")
+    assert board.main(["done", "1", "--file", "x.docx"]) == 0
+    assert board.main(["done", "2", "--note", "Agreed by phone"]) == 0
     capsys.readouterr()
     board.main(["list"])
     assert "Late thing" not in capsys.readouterr().out

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Claude Code hook. Before a tool runs: hold outward actions for a yes, and keep
 secrets and private facts out of this public repository. After a file is written
-in the store's outputs folder: run the gate and tell the model what it found."""
+in the store's outputs folder: run the gate and tell the model what it found.
+
+This catches slips. It is not a sandbox: patterns cannot recognise every command
+that sends or deletes, so the rule in CLAUDE.md about waiting for a yes still applies."""
 import json
 import re
 import subprocess
@@ -24,9 +27,14 @@ SAFE_START = {"get", "list", "read", "search", "find", "fetch", "query", "descri
 OWN = re.compile(r"^mcp__(hearthbot|memory|claude-code-remote)__")
 OUTWARD_SHELL = re.compile(r"\bcurl\b.*\s(-[a-zA-Z]*[dFT]|--(data|form|json|upload-file)|(-[a-zA-Z]*X|--request)[\s=]*['\"]?(?i:POST|PUT|PATCH|DELETE))"
                            r"|\bwget\b.*\s--(post-|body-|method[\s=]*['\"]?(?i:POST|PUT|PATCH|DELETE))"
-                           r"|\b(sendmail|mailx?|rm\s+-\w*[rR])\b"
+                           r"|\b(sendmail|mailx?)\b|\bfind\b.*\s-delete\b"
+                           r"|(?<![\w-])rm\b[^;&|\n]*\s(-[a-zA-Z]*[rR]|--recursive)"
                            r"|(?i:\b(Invoke-(WebRequest|RestMethod)|iwr|irm)\b.*\s-(Method\s+['\"]?(POST|PUT|PATCH|DELETE)|Body|InFile|Form)\b"
                            r"|\bSend-MailMessage\b|\b(Remove-Item|ri|rm|rmdir|rd|del)\b[^;|\n]*\s-Rec)", re.S)
+
+
+# Pushes that delete or overwrite what is already published.
+FORCED_PUSH = re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*\s(-[a-zA-Z]*[df]|--(delete|force|mirror|prune)|['\"]?[:+][\w/])")
 
 
 def is_outward(tool):
@@ -116,7 +124,8 @@ def before(tool, data, cwd):
                 return "deny", why
             if opaque:
                 return "ask", "These files cannot be checked for private facts, and this repository is public: " + ", ".join(opaque[:10])
-            return None
+            if FORCED_PUSH.search(cmd):
+                return "ask", "This push deletes or overwrites something already published."
         if OUTWARD_SHELL.search(cmd):
             return "ask", "This sends data out or deletes a folder."
         return None

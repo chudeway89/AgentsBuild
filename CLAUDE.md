@@ -35,5 +35,5 @@ Sending, posting, publishing, sharing, inviting, paying, deleting, and anything 
 
 ## End of every task
 1. Save the work in the store under `outputs/<workspace>/`, dated.
-2. Record it: `python3 tools/board.py done <id> --file <path>` or `add` what is still owed.
+2. Record it: `python3 tools/board.py done <id> --file <path>` (`--note "what happened"` if there is no file) or `add` what is still owed.
 3. Reply with the result first, then what needs a decision. Short enough for a phone.
