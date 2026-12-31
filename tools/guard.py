@@ -22,7 +22,9 @@ OUTWARD = {"send", "reply", "forward", "post", "publish", "share", "invite", "re
 SAFE_START = {"get", "list", "read", "search", "find", "fetch", "query", "describe", "preview", "download"}
 # The user's own chat with the assistant and its memory are not the outside world.
 OWN = re.compile(r"^mcp__(hearthbot|memory|claude-code-remote)__")
-OUTWARD_SHELL = re.compile(r"\b(curl|wget)\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)|\s--?(d|data|form|upload-file)\b)|\b(sendmail|mailx?|rm\s+-\w*r)\b", re.S)
+OUTWARD_SHELL = re.compile(r"\b(curl|wget)\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)|\s--?(d|F|data|form|upload-file)\b)|\b(sendmail|mailx?|rm\s+-\w*[rR])\b"
+                           r"|(?i:\b(Invoke-(WebRequest|RestMethod)|iwr|irm)\b.*\s-(Method\s+['\"]?(POST|PUT|PATCH|DELETE)|Body|InFile|Form)\b"
+                           r"|\bSend-MailMessage\b|\b(Remove-Item|ri|rm|rmdir|rd|del)\b[^;|\n]*\s-Rec)", re.S)
 
 
 def is_outward(tool):
@@ -66,27 +68,51 @@ def inside_repo(path):
     return rel.parts[:1] != ("private",)
 
 
+def git(*args):
+    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, errors="replace").stdout
+
+
+def unpublished():
+    """Everything a commit or push could publish: the added text, and the files that hold no readable text."""
+    plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+    added, opaque = [], set()
+    # Staged and working copies can differ, and either can be what gets committed.
+    for source in (("diff", "--cached"), ("diff", "HEAD"), ("log", "--format=", "HEAD", "--not", "--remotes")):
+        added += [l for l in git(*source, "-p", *plain).splitlines() if l.startswith("+")]
+        for entry in git(*source, "--numstat", "-z", *plain).split("\0"):
+            if entry.strip().startswith("-\t-\t"):
+                opaque.add(entry.strip().split("\t", 2)[2])
+    for name in git("ls-files", "-o", "--exclude-standard", "-z").split("\0"):
+        if name and (REPO / name).is_file():
+            raw = (REPO / name).read_bytes()
+            if b"\0" in raw:
+                opaque.add(name)
+            else:
+                added += [name, raw.decode("utf-8", "replace")]
+    return "\n".join(added), sorted(opaque)
+
+
 def before(tool, data, cwd):
     if tool.startswith("mcp__"):
+        if re.search(SECRET, json.dumps(data, ensure_ascii=False)):
+            return "deny", "The request contains what looks like a secret key."
         if is_outward(tool):
             return "ask", "This leaves the workspace, commits someone, or deletes something. It needs a yes for this exact item."
         return None
-    if tool == "Bash":
+    if tool in ("Bash", "PowerShell"):
         cmd = data.get("command", "")
         if re.search(SECRET, cmd):
             return "deny", "The command contains what looks like a secret key."
         if re.search(r"\bgit\b[^;&|\n]*\b(commit|push)\b", cmd):
             if private_terms() is None:
                 return "ask", "The list of private terms was not found, so this commit to a public repository could not be checked."
-            diff = subprocess.run(["git", "-C", str(REPO), "diff", "HEAD"], capture_output=True, text=True).stdout
-            ahead = subprocess.run(["git", "-C", str(REPO), "log", "-p", "--not", "--remotes", "HEAD"],
-                                   capture_output=True, text=True).stdout
-            new = subprocess.run(["git", "-C", str(REPO), "ls-files", "-o", "--exclude-standard", "-z"],
-                                 capture_output=True, text=True).stdout.split("\0")
-            fresh = "".join((REPO / n).read_text(encoding="utf-8", errors="replace") for n in new if n)
-            added = "\n".join(l for l in (diff + ahead).splitlines() if l.startswith("+"))
-            why = leak(added + fresh + cmd)
-            return ("deny", why) if why else None
+            added, opaque = unpublished()
+            why = leak(added + "\n" + cmd)
+            if why:
+                return "deny", why
+            if opaque:
+                return "ask", "These files cannot be checked for private facts, and this repository is public: " + ", ".join(opaque[:10])
+            return None
         if OUTWARD_SHELL.search(cmd):
             return "ask", "This sends data out or deletes a folder."
         return None

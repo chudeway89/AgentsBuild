@@ -33,9 +33,9 @@ BUILT_IN = [
 ]
 
 
-def _xml_text(data, para, cell_break=None):
+def _xml_text(data, para):
     data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
-    data = re.sub(rf"</{para}>", "\n", data)
+    data = re.sub(rf"</(?:{para})>", "\n", data)
     text = re.sub(r"<[^>]+>", "", data)
     for a, b in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&")):
         text = text.replace(a, b)
@@ -49,7 +49,7 @@ def read_text(path):
         wanted = {
             ".docx": (r"word/(document|header\d*|footer\d*|footnotes|comments)\.xml", "w:p"),
             ".pptx": (r"ppt/(slides|notesSlides)/[^/]+\.xml", "a:p"),
-            ".xlsx": (r"xl/(sharedStrings|worksheets/[^/]+)\.xml", "si"),
+            ".xlsx": (r"xl/(sharedStrings|worksheets/[^/]+)\.xml", "si|c"),
         }[kind]
         with zipfile.ZipFile(path) as z:
             names = sorted(n for n in z.namelist() if re.fullmatch(wanted[0], n))

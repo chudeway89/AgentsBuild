@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,13 @@ def test_gate_reads_word_text_split_across_runs(tmp_path):
     d.add_table(1, 1).cell(0, 0).text = "Scans are free"
     d.save(tmp_path / "a.docx")
     assert ids(gate.read_text(tmp_path / "a.docx")) == ["no-date", "no-free"]
+
+
+def test_gate_keeps_spreadsheet_cells_apart(tmp_path):
+    cells = "".join(f'<c r="{r}" t="inlineStr"><is><t>{t}</t></is></c>' for r, t in (("A1", "Guided tour"), ("B1", "Scans are free")))
+    with zipfile.ZipFile(tmp_path / "a.xlsx", "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet><sheetData><row r="1">{cells}</row></sheetData></worksheet>')
+    assert ids(gate.read_text(tmp_path / "a.xlsx")) == ["no-free"]
 
 
 def run_gate(path, workspace="clinic"):
@@ -114,6 +122,67 @@ def test_guard_checks_commits(home, monkeypatch):
     assert guard.before("Bash", {"command": "git commit -m 'Zebra Clinic work'"}, ".")[0] == "deny"
     (home / "never_in_public_repo.txt").unlink()
     assert guard.before("Bash", {"command": "git push"}, ".")[0] == "ask"
+
+
+@pytest.fixture
+def repo(home, tmp_path, monkeypatch):
+    path = tmp_path / "repo"
+    path.mkdir()
+    monkeypatch.setattr(guard, "REPO", path)
+    guard.git("init", "-q")
+    guard.git("config", "user.email", "t@example.com")
+    guard.git("config", "user.name", "t")
+    guard.git("config", "commit.gpgsign", "false")
+    (path / "a.txt").write_text("Fine.")
+    guard.git("add", ".")
+    guard.git("commit", "-qm", "start")
+    guard.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    return path
+
+
+COMMIT = {"command": "git commit -m x"}
+
+
+def test_guard_lets_a_clean_commit_through(repo):
+    (repo / "b.txt").write_text("Also fine.")
+    assert guard.before("Bash", COMMIT, ".") is None
+
+
+def test_guard_asks_about_files_it_cannot_read(repo):
+    (repo / "b.bin").write_bytes(b"\0\1Zebra")
+    assert guard.before("Bash", COMMIT, ".")[0] == "ask"
+    guard.git("add", ".")
+    assert "b.bin" in guard.before("Bash", COMMIT, ".")[1]
+    guard.git("commit", "-qm", "y")
+    assert "b.bin" in guard.before("Bash", {"command": "git push"}, ".")[1]
+
+
+def test_guard_checks_staged_text_that_was_cleaned_only_in_the_working_copy(repo):
+    (repo / "a.txt").write_text("Zebra Clinic")
+    guard.git("add", ".")
+    (repo / "a.txt").write_text("Fine.")
+    assert guard.before("Bash", COMMIT, ".")[0] == "deny"
+
+
+def test_guard_checks_commits_waiting_to_be_pushed(repo):
+    (repo / "a.txt").write_text("Zebra Clinic")
+    guard.git("commit", "-qam", "y")
+    assert guard.before("Bash", {"command": "git push"}, ".")[0] == "deny"
+
+
+def test_guard_covers_powershell(home):
+    assert guard.before("PowerShell", {"command": "git commit -m 'Zebra Clinic'"}, ".")[0] == "deny"
+    for cmd in ("Invoke-RestMethod https://example.com -Method Post", "Remove-Item x -Recurse -Force"):
+        assert guard.before("PowerShell", {"command": cmd}, ".")[0] == "ask"
+    assert guard.before("PowerShell", {"command": "Invoke-WebRequest https://example.com"}, ".") is None
+    hooks = json.loads((ROOT / ".claude/settings.json").read_text())["hooks"]["PreToolUse"]
+    assert "PowerShell" in hooks[0]["matcher"]
+
+
+def test_guard_blocks_secrets_in_connector_calls():
+    key = "sk_live_" + "a1b2c3d4e5"
+    for tool in ("mcp__Gmail__search_threads", "mcp__Gmail__send_message", "mcp__hearthbot__post_message"):
+        assert guard.before(tool, {"options": [{"query": key}]}, ".")[0] == "deny"
 
 
 def test_guard_as_a_hook_process(home):
