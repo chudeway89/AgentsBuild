@@ -1,0 +1,1 @@
+[{"id": "no-opening-date", "pattern": "\\bopen(s|ing)?\\b[^.\\n]{0,40}\\b\\d{1,2} (January|February|March)\\b", "why": "No opening date outside the internal plan.", "level": "block", "audience": ["public", "partner"]}]

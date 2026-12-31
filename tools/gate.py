@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Fixed checks on a finished file. No model, same answer every time.
+
+    python3 tools/gate.py FILE --workspace NAME [--audience public|partner|internal] [--json]
+
+Exit 0: clean or warnings only. Exit 1: blocked. Exit 2: could not check.
+Rules come from the private store. Each rule is
+{"id", "pattern", "why", "level": "block"|"warn", "audience": [...], "unless": "regex"}.
+"unless" excuses a match when it also matches the same line.
+"""
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store as private_store  # noqa: E402
+
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+MONTHS = "January February March April May June July August September October November December".split()
+
+BUILT_IN = [
+    {"id": "missing-marker", "pattern": r"\[(MISSING|PLACEHOLDER|TBC|TODO)[^\]]*\]|lorem ipsum",
+     "why": "An unfilled gap. Fine in a draft for the user, not in a final.", "level": "warn"},
+    {"id": "secret", "pattern": r"sk_live_\w{8,}|sk-ant-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY",
+     "why": "A secret key.", "level": "block"},
+    {"id": "ai-origin", "pattern": r"\bas an AI\b|\blanguage model\b|generated (by|with) (AI|Claude|ChatGPT)",
+     "why": "Leftover text about how the document was made.", "level": "block"},
+]
+
+
+def _xml_text(data, para, cell_break=None):
+    data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
+    data = re.sub(rf"</{para}>", "\n", data)
+    text = re.sub(r"<[^>]+>", "", data)
+    for a, b in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&")):
+        text = text.replace(a, b)
+    return text
+
+
+def read_text(path):
+    path = Path(path)
+    kind = path.suffix.lower()
+    if kind in (".docx", ".pptx", ".xlsx"):
+        wanted = {
+            ".docx": (r"word/(document|header\d*|footer\d*|footnotes|comments)\.xml", "w:p"),
+            ".pptx": (r"ppt/(slides|notesSlides)/[^/]+\.xml", "a:p"),
+            ".xlsx": (r"xl/(sharedStrings|worksheets/[^/]+)\.xml", "si"),
+        }[kind]
+        with zipfile.ZipFile(path) as z:
+            names = sorted(n for n in z.namelist() if re.fullmatch(wanted[0], n))
+            return "\n".join(_xml_text(z.read(n).decode("utf-8", "replace"), wanted[1]) for n in names)
+    if kind == ".pdf":
+        run = subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True)
+        if run.returncode or not run.stdout.strip():
+            raise ValueError("no text could be read from this PDF")
+        return run.stdout
+    if kind in (".md", ".txt", ".html", ".csv", ".json", ""):
+        return path.read_text(encoding="utf-8")
+    raise ValueError(f"cannot read {kind} files")
+
+
+def date_findings(text):
+    """A weekday written next to a full date must be the right weekday."""
+    pattern = re.compile(rf"\b({'|'.join(DAYS)}),?\s+(\d{{1,2}})\s+({'|'.join(MONTHS)})\s+(\d{{4}})\b")
+    for m in pattern.finditer(text):
+        try:
+            day = dt.date(int(m[4]), MONTHS.index(m[3]) + 1, int(m[2]))
+        except ValueError:
+            yield m, "This date does not exist."
+            continue
+        if DAYS[day.weekday()] != m[1]:
+            yield m, f"{m[2]} {m[3]} {m[4]} is a {DAYS[day.weekday()]}."
+
+
+def check(text, rules, audience):
+    findings = []
+
+    def add(match, rule_id, level, why):
+        findings.append({"rule": rule_id, "level": level, "line": text.count("\n", 0, match.start()) + 1,
+                         "found": " ".join(match[0].split())[:120], "why": why})
+
+    for rule in BUILT_IN + rules:
+        if rule.get("audience") and audience not in rule["audience"]:
+            continue
+        for m in re.finditer(rule["pattern"], text, re.I):
+            start = text.rfind("\n", 0, m.start()) + 1
+            end = text.find("\n", m.end())
+            line = text[start:end if end >= 0 else len(text)]
+            if rule.get("unless") and re.search(rule["unless"], line, re.I):
+                continue
+            add(m, rule["id"], rule["level"], rule["why"])
+    for m, why in date_findings(text):
+        add(m, "weekday", "block", why)
+    return sorted(findings, key=lambda f: (f["level"] != "block", f["line"]))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("file")
+    p.add_argument("--workspace", required=True)
+    p.add_argument("--audience", choices=["public", "partner", "internal"], default="public")
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    home = private_store.find()
+    if not home:
+        print("NOT CHECKED: the private store with the rules was not found.")
+        return 2
+    if a.workspace not in private_store.workspaces(home):
+        print(f"NOT CHECKED: unknown workspace {a.workspace!r}. Known: {', '.join(private_store.workspaces(home))}")
+        return 2
+    try:
+        text = read_text(a.file)
+        if not text.strip():
+            raise ValueError("the file has no text")
+        findings = check(text, private_store.rules(home, a.workspace), a.audience)
+    except (OSError, ValueError, re.error, zipfile.BadZipFile) as e:
+        print(f"NOT CHECKED: {e}")
+        return 2
+    blocked = [f for f in findings if f["level"] == "block"]
+    if a.json:
+        print(json.dumps(findings, ensure_ascii=False, indent=1))
+    else:
+        for f in findings:
+            print(f"{f['level'].upper():5} line {f['line']}: \"{f['found']}\" ({f['rule']}) {f['why']}")
+        print(f"{'BLOCKED' if blocked else 'CLEAR'} for a {a.audience} audience: "
+              f"{len(blocked)} to fix, {len(findings) - len(blocked)} to consider.")
+    return 1 if blocked else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

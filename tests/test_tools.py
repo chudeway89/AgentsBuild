@@ -1,0 +1,155 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import board  # noqa: E402
+import gate  # noqa: E402
+import guard  # noqa: E402
+
+RULES = [
+    {"id": "no-date", "pattern": r"\bopen(s|ing)? (on|in) \w+", "why": "No opening date.", "level": "block", "audience": ["public"]},
+    {"id": "no-free", "pattern": r"\bfree\b", "why": "Avoid free.", "level": "block", "unless": r"tour"},
+]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    (tmp_path / "clinic").mkdir()
+    (tmp_path / "workspaces.json").write_text('{"clinic": {}, "agency": {}}')
+    (tmp_path / "clinic" / "rules.json").write_text(json.dumps(RULES))
+    (tmp_path / "never_in_public_repo.txt").write_text("# private\nZebra Clinic\n")
+    monkeypatch.setenv("CHIEF_STORE", str(tmp_path))
+    return tmp_path
+
+
+def ids(text, audience="public"):
+    return [f["rule"] for f in gate.check(text, RULES, audience)]
+
+
+def test_gate_applies_rules_by_audience():
+    assert ids("We open in March.") == ["no-date"]
+    assert ids("We open in March.", "internal") == []
+
+
+def test_gate_exception_covers_only_its_own_line():
+    assert ids("Guided tours are free.") == []
+    assert ids("Guided tours daily.\nScans are free.") == ["no-free"]
+
+
+def test_gate_catches_wrong_weekday_and_impossible_date():
+    assert ids("Tuesday 5 January 2027") == []
+    assert ids("Monday 5 January 2027") == ["weekday"]
+    assert ids("Monday 31 February 2027") == ["weekday"]
+
+
+def test_gate_reads_word_text_split_across_runs(tmp_path):
+    docx = pytest.importorskip("docx")
+    d = docx.Document()
+    p = d.add_paragraph("We op")
+    p.add_run("en in Ma").bold = True
+    p.add_run("rch.")
+    d.add_table(1, 1).cell(0, 0).text = "Scans are free"
+    d.save(tmp_path / "a.docx")
+    assert ids(gate.read_text(tmp_path / "a.docx")) == ["no-date", "no-free"]
+
+
+def run_gate(path, workspace="clinic"):
+    return subprocess.run([sys.executable, ROOT / "tools/gate.py", path, "--workspace", workspace], capture_output=True, text=True)
+
+
+def test_gate_never_says_clear_when_it_could_not_check(home, tmp_path, monkeypatch):
+    f = tmp_path / "x.md"
+    f.write_text("Fine.")
+    assert run_gate(f).returncode == 0
+    assert run_gate(f, "unknown").returncode == 2
+    f.write_text("  ")
+    assert run_gate(f).returncode == 2
+    monkeypatch.setenv("CHIEF_STORE", str(tmp_path / "nowhere"))
+    assert run_gate(f).returncode == 2
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__Gmail__send_message", "mcp__Gmail__reply", "mcp__Gmail__forward", "mcp__Gmail__trash_thread",
+    "mcp__Microsoft_365__outlook_send_mail", "mcp__Microsoft_365__outlook_send_draft",
+    "mcp__Google_Calendar__create_event", "mcp__Google_Calendar__respond_to_event",
+    "mcp__Google_Drive__share_file", "mcp__Ahrefs__social-media-post-create",
+    "mcp__PayPal__create_invoice", "mcp__PayPal__send_invoice", "mcp__Vercel__buy_domain",
+    "mcp__Apollo_io__apollo_emailer_campaigns_add_contact_ids", "mcp__PayPal__create_payment_link",
+    "mcp__Netlify__netlify-deploy-services-updater", "mcp__Adobe__asset_invite_collaborators",
+    "mcp__Bitly__bitly_publish_site", "mcp__Notion__notion-delete-pages",
+])
+def test_guard_holds_outward_actions(tool):
+    assert guard.before(tool, {}, ".")[0] == "ask"
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__Gmail__search_threads", "mcp__Gmail__get_thread", "mcp__Gmail__create_draft",
+    "mcp__Google_Calendar__list_events", "mcp__Google_Drive__read_file_content",
+    "mcp__Microsoft_365__outlook_email_search", "mcp__Microsoft_365__outlook_create_reply_draft",
+    "mcp__hearthbot__post_message", "mcp__Ahrefs__social-media-posts",
+])
+def test_guard_lets_reading_and_drafting_through(tool):
+    assert guard.before(tool, {}, ".") is None
+
+
+def test_guard_keeps_private_facts_out_of_the_repo_only(home):
+    inside = {"file_path": str(ROOT / "notes.md"), "content": "About Zebra Clinic"}
+    assert guard.before("Write", inside, ".")[0] == "deny"
+    assert guard.before("Write", {**inside, "file_path": str(home / "n.md")}, ".") is None
+    assert guard.before("Write", {**inside, "content": "About zebras"}, ".") is None
+
+
+def test_guard_blocks_secrets_everywhere(home):
+    key = "sk_live_" + "a1b2c3d4e5"
+    assert guard.before("Write", {"file_path": str(home / "n.md"), "content": key}, ".")[0] == "deny"
+    assert guard.before("Bash", {"command": f"echo {key}"}, ".")[0] == "deny"
+
+
+def test_guard_checks_commits(home, monkeypatch):
+    assert guard.before("Bash", {"command": "git commit -m 'Zebra Clinic work'"}, ".")[0] == "deny"
+    (home / "never_in_public_repo.txt").unlink()
+    assert guard.before("Bash", {"command": "git push"}, ".")[0] == "ask"
+
+
+def test_guard_as_a_hook_process(home):
+    out = home / "outputs" / "clinic"
+    out.mkdir(parents=True)
+    (out / "post.md").write_text("We open in March.")
+
+    def fire(event):
+        r = subprocess.run([sys.executable, ROOT / "tools/guard.py"], input=json.dumps(event), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout else None
+
+    pre = fire({"hook_event_name": "PreToolUse", "tool_name": "mcp__Gmail__send_message", "tool_input": {}, "cwd": "/"})
+    assert pre["permissionDecision"] == "ask"
+    post = fire({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(out / "post.md")}, "cwd": "/"})
+    assert "opening date" in post["additionalContext"]
+
+
+def test_board_life_of_a_task(home, capsys):
+    assert board.main(["add", "Late thing", "--workspace", "clinic", "--due", "2027-01-01"]) == 0
+    assert board.main(["add", "Blocked thing", "--workspace", "clinic", "--due", "2027-01-01", "--waiting", "Finance: prices"]) == 0
+    assert board.main(["add", "Wrong", "--workspace", "nope"]) == 2
+    capsys.readouterr()
+    board.main(["today", "--date", "2027-01-04"])
+    shown = capsys.readouterr().out
+    assert shown.index("OVERDUE") < shown.index("Late thing") < shown.index("WAITING ON SOMEONE") < shown.index("Blocked thing")
+    board.main(["done", "1", "--file", "x.docx"])
+    capsys.readouterr()
+    board.main(["list"])
+    assert "Late thing" not in capsys.readouterr().out
+
+
+def test_every_playbook_is_listed_and_has_a_bar():
+    guide = (ROOT / "CLAUDE.md").read_text()
+    for skill in (ROOT / ".claude/skills").glob("*/SKILL.md"):
+        text = skill.read_text()
+        assert f"name: {skill.parent.name}\n" in text
+        assert "\nBar: " in text, skill
+        assert f"| {skill.parent.name} |" in guide
