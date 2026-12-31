@@ -37,16 +37,18 @@ BUILT_IN = [
 ]
 
 
-# Every part of a Word, PowerPoint or Excel file that a reader can see, and the tags that end a piece of text in them.
+# Every part of a Word, PowerPoint or Excel file that a reader can see or dig out, and the tags that end a piece of text in them.
 OFFICE_PARTS = re.compile(
     r"(word|ppt|xl)/(document|header\d*|footer\d*|footnotes|endnotes|comments[^/]*|sharedStrings|workbook"
-    r"|(slides|notesSlides|comments|threadedComments|worksheets|drawings|charts)/[^/]+|diagrams/data[^/]*)\.xml")
-ENDS = "w:p|a:p|p:text|si|c|comment|threadedComment|c:v|cx:v"
+    r"|(slides|notesSlides|comments|threadedComments|worksheets|drawings|charts|pivotCache|externalLinks)/[^/]+|diagrams/data[^/]*)\.xml")
+ENDS = "cell|w:p|a:p|p:text|si|c|comment|threadedComment|c:v|cx:v"
 
 
 def _xml_text(data, ends=ENDS):
     data = re.sub(r"<(?:w:tab|w:br|a:br)\b[^>]*/>", " ", data)
     data = re.sub(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*>', r"\1\n", data)
+    # Figures kept behind a pivot table or a link to another workbook sit in attributes.
+    data = re.sub(r'<(?:s|n|d|cacheField|sheetName)\b[^>]*?\b(?:v|val|name)="([^"]*)"[^>]*>', r"\1\n", data)
     data = re.sub(rf"</(?:{ends})>", "\n", data)
     return html.unescape(re.sub(r"<[^>]+>", "", data))
 
@@ -68,6 +70,8 @@ class _Page(HTMLParser):
         self.shown.append("" if tag in self.INLINE else "\n")
         self.hidden += [v for _, v in attrs if v]
         self.pictures |= tag in ("img", "picture", "image", "video", "canvas", "object", "embed", "iframe")
+        # A linked style sheet can add pictures, and it is not opened here.
+        self.pictures |= tag == "link" and "stylesheet" in (dict(attrs).get("rel") or "").lower()
         self.pictures |= any(k == "background" or CSS_PICTURE.search(v or "") for k, v in attrs)
 
     def handle_endtag(self, tag):

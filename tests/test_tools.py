@@ -77,6 +77,9 @@ def test_gate_keeps_spreadsheet_cells_apart(tmp_path):
     ("a.pptx", "ppt/charts/chart1.xml", "<a:p><a:r><a:t>{}</a:t></a:r></a:p>"),
     ("a.xlsx", "xl/charts/chart1.xml", "<c:pt><c:v>{}</c:v></c:pt>"),
     ("a.pptx", "ppt/diagrams/data1.xml", "<a:p><a:r><a:t>{}</a:t></a:r></a:p>"),
+    ("a.xlsx", "xl/pivotCache/pivotCacheRecords1.xml", '<r><s v="{}"/></r>'),
+    ("a.xlsx", "xl/pivotCache/pivotCacheDefinition1.xml", '<cacheField name="{}"><sharedItems/></cacheField>'),
+    ("a.xlsx", "xl/externalLinks/externalLink1.xml", '<cell r="A1" t="str"><v>{}</v></cell>'),
     ("a.xlsx", "xl/workbook.xml", '<sheet name="{}" sheetId="1"/>'),
     ("a.docx", "word/endnotes.xml", "<w:p><w:r><w:t>{}</w:t></w:r></w:p>"),
 ])
@@ -100,6 +103,7 @@ def test_gate_reads_file_properties_but_does_not_count_them_as_text(tmp_path):
 
 @pytest.mark.parametrize("extra", [
     '<div style="background-image: url(a.png)"></div>', "<style>p { background: url(a.png) }</style>", "<video src='a.mp4'></video>",
+    '<link rel="stylesheet" href="a.css">',
 ])
 def test_gate_warns_about_pictures_in_any_form(tmp_path, extra):
     (tmp_path / "a.html").write_text("<p>Fine.</p>" + extra)
@@ -298,6 +302,25 @@ def test_guard_checks_messages_and_names_before_a_push(repo):
     assert guard.before("Bash", push, ".") is None
     guard.git("commit", "-q", "--allow-empty", "-m", "Zebra Clinic")
     assert guard.before("Bash", push, ".")[0] == "deny"
+
+
+def test_guard_checks_a_commit_that_no_branch_holds(repo):
+    guard.git("checkout", "-q", "--detach")
+    (repo / "a.txt").write_text("Zebra Clinic")
+    guard.git("commit", "-qam", "y")
+    guard.git("update-ref", "refs/experiments/review", "HEAD")
+    sha = guard.git("rev-parse", "HEAD").strip()
+    guard.git("checkout", "-q", "-")
+    for source in ("refs/experiments/review", sha):
+        assert guard.before("Bash", {"command": f"git push origin {source}:refs/heads/review"}, ".")[0] == "deny"
+    assert guard.before("Bash", {"command": "git push origin HEAD:refs/heads/review"}, ".") is None
+
+
+def test_guard_still_checks_when_a_branch_and_a_file_share_a_name(repo):
+    guard.git("checkout", "-qb", "a.txt")
+    (repo / "a.txt").write_text("Zebra Clinic")
+    guard.git("commit", "-qam", "y")
+    assert guard.before("Bash", {"command": "git push origin a.txt"}, ".")[0] == "deny"
 
 
 @pytest.mark.parametrize("cmd,held", [

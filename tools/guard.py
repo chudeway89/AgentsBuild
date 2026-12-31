@@ -91,18 +91,22 @@ def git(*args):
 
 def unpublished(cmd):
     """Everything a commit or push could publish: the added text, and the files that hold no readable text."""
-    plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
-    added, opaque = [], set()
     # A push can carry any local branch or tag, not only the one checked out.
     refs = ["HEAD"] + (["--all"] if "--mirror" in cmd else ["--branches", "--tags"] if re.search(r"\bpush\b", cmd) else [])
+    # Anything else the push names: a commit, or a ref that is neither a branch nor a tag.
+    for part in re.findall(r"\bpush\b([^;&|\n]*)", cmd):
+        names = [w.strip("'\"+").split(":")[0] for w in part.split()]
+        refs += [n for n in names if n and not n.startswith("-") and git("rev-parse", "--verify", "--quiet", n + "^{commit}")]
+    plain = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+    added, opaque = [], set()
     # Staged and working copies can differ, and either can be what gets committed.
     for source in (("diff", "--cached"), ("diff", "HEAD"), ("log", "--format=", *refs, "--not", "--remotes")):
-        added += [l for l in git(*source, "-p", *plain).splitlines() if l.startswith("+")]
-        for entry in git(*source, "--numstat", "-z", *plain).split("\0"):
+        added += [l for l in git(*source, "-p", *plain, "--").splitlines() if l.startswith("+")]
+        for entry in git(*source, "--numstat", "-z", *plain, "--").split("\0"):
             if entry.strip().startswith("-\t-\t"):
                 opaque.add(entry.strip().split("\t", 2)[2])
-    added.append(git("log", "--format=%B", *refs, "--not", "--remotes"))
-    if len(refs) > 1:
+    added.append(git("log", "--format=%B", *refs, "--not", "--remotes", "--"))
+    if re.search(r"\bpush\b", cmd):
         added += [git("for-each-ref", "--format=%(refname:short)"), git("for-each-ref", "--format=%(contents)", "refs/tags")]
     for name in git("ls-files", "-o", "--exclude-standard", "-z").split("\0"):
         if name and (REPO / name).is_file():
