@@ -363,6 +363,24 @@ def test_guard_as_a_hook_process(home):
     assert "opening date" in post["additionalContext"]
 
 
+def test_guard_reports_what_it_left_out_or_could_not_check(home):
+    for name in ("clinic", "clinc"):
+        (home / "outputs" / name).mkdir(parents=True)
+    post = home / "outputs" / "clinic" / "post.md"
+    post.write_text("Scans are free.\n" * 15)
+    assert "3 more, 3 of them blocking" in guard.after({"file_path": str(post)}, "/")
+    typo = home / "outputs" / "clinc" / "post.md"
+    typo.write_text("Fine.")
+    assert "Not checked" in guard.after({"file_path": str(typo)}, "/")
+
+
+def test_guard_allows_a_store_kept_inside_the_repo_folder(home, monkeypatch):
+    monkeypatch.setattr(guard, "REPO", home.parent)
+    note = {"content": "About Zebra Clinic"}
+    assert guard.before("Write", {**note, "file_path": str(home / "n.md")}, ".") is None
+    assert guard.before("Write", {**note, "file_path": str(home.parent / "n.md")}, ".")[0] == "deny"
+
+
 def test_board_life_of_a_task(home, capsys):
     assert board.main(["add", "Late thing", "--workspace", "clinic", "--due", "2027-01-01"]) == 0
     assert board.main(["add", "Blocked thing", "--workspace", "clinic", "--due", "2027-01-01", "--waiting", "Finance: prices"]) == 0

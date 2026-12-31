@@ -82,7 +82,9 @@ def inside_repo(path):
         rel = Path(path).resolve().relative_to(REPO)
     except (ValueError, OSError):
         return False
-    return rel.parts[:1] != ("private",)
+    home = private_store.find()
+    in_store = home and Path(path).resolve().is_relative_to(home.resolve())
+    return rel.parts[:1] != ("private",) and not in_store
 
 
 def git(*args):
@@ -170,12 +172,17 @@ def after(data, cwd):
         return None
     try:
         workspace = path.relative_to(home.resolve() / "outputs").parts[0]
+        if workspace not in private_store.workspaces(home):
+            return f"Not checked: {workspace!r} is not a workspace, so its rules are unknown. Save the file under a listed one."
         findings = gate.check(gate.read_text(path), private_store.rules(home, workspace), "public")
     except (ValueError, OSError, IndexError):
         return None
     if not findings:
         return None
     lines = [f"line {f['line']}: \"{f['found']}\" {f['why']}" for f in findings[:12]]
+    if len(findings) > 12:
+        blocking = sum(f["level"] == "block" for f in findings[12:])
+        lines.append(f"and {len(findings) - 12} more, {blocking} of them blocking. Run tools/gate.py on the file to see them all.")
     return "Gate findings if this is for the public (internal papers may be fine):\n" + "\n".join(lines)
 
 
